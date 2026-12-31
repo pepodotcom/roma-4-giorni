@@ -195,3 +195,19 @@ dialog::backdrop { background: rgb(0 0 0 / .45); }
 #info-body .basecard b { font-size: 15px; }
 #info-body a.lk { color: var(--accent); font-weight: 600; }
 #info { max-height: calc(100% - 32px); }
+
+/* Finestre: intestazione fissa con il tasto di chiusura, corpo che scorre, mai più alte dello schermo */
+dialog[open] { display: flex; flex-direction: column; overflow: hidden; max-height: calc(100dvh - 24px); margin: auto; }
+.dlghead { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 18px; border-bottom: 1px solid var(--line); }
+.dlghead h2 { font: 800 21px/1.1 var(--font-display); margin: 0; }
+.dlgbody { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 18px 18px; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+.dlgbody section { break-inside: avoid; padding-top: 2px; }
+.dlgbody label { display: block; font-size: 13px; font-weight: 600; margin: 8px 0 4px; }
+.dlgbody input { width: 100%; height: 42px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); padding: 0 12px; }
+#info, #settings { width: min(560px, calc(100% - 24px)); }
+#waze[open] { height: min(700px, calc(100dvh - 24px)); }
+.btbtn { width: 100%; height: 38px; border-radius: 10px; border: 1px dashed var(--line); background: none; font-weight: 600; font-size: 13px; margin-bottom: 10px; }
+@media (min-width: 700px) {
+  #info, #settings { width: min(900px, calc(100% - 32px)); }
+  .dlgbody { columns: 2; column-gap: 28px; }
+}

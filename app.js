@@ -23,13 +23,16 @@ let BASE = parseBase(store.get('base', ''));
 const state = {
   day: 0, hour: 16, mode: 'score', topic: null, query: '', tokens: [], sel: null,
   wx: null, wxLive: false, key: store.get('key', ''), prefs: store.get('prefs', []),
+  btKey: store.get('btkey', ''), bt: store.get('bt', {}), btLive: {}, btBusy: '',
   live: {}, // traffico misurato per posto: { id: {v, at} }
   pos: null,
   layers: store.get('layers', { metro: true, tram: false, bus: false, taxi: false }),
 };
 
 /* ---------- Tempo ---------- */
-function nowSlot() {
+let nowMemo = null;
+function nowSlot() { if (!nowMemo || Date.now() - nowMemo.at > 20e3) nowMemo = { at: Date.now(), v: nowSlotRaw() }; return nowMemo.v; }
+function nowSlotRaw() {
   const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Rome', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hour12: false }).formatToParts(new Date());
   const g = t => parts.find(p => p.type === t).value;
   let iso = `${g('year')}-${g('month')}-${g('day')}`, h = +g('hour') % 24;
@@ -110,9 +113,55 @@ function interp(pts, h) {
   for (let i = 1; i < pts.length; i++) if (h <= pts[i][0]) { const [a, va] = pts[i - 1], [b, vb] = pts[i]; return va + (vb - va) * (h - a) / (b - a); }
   return pts[pts.length - 1][1];
 }
+/* BestTime: affluenza misurata. I valori sono percentuali del picco settimanale del posto,
+   quindi si moltiplicano per la notorietà (pop) per confrontare posti diversi. */
+const BT_SKIP = new Set(['monti', 'trastevere', 'ghetto', 'giubbonari', 'corso', 'condotti', 'margutta', 'colarienzo', 'foriimp', 'sisto', 'tiberina']);
+const BT_DAY = [3, 4, 5, 6]; // giovedì, venerdì, sabato, domenica (0 = lunedì)
+const btOk = p => state.btKey && !BT_SKIP.has(p.id);
+function btRaw(p, d, h) { const e = state.bt[p.id]; const row = e && e.days && e.days[BT_DAY[d]]; const v = row && row[((h % 24) - 6 + 24) % 24]; return typeof v === 'number' ? v : null; }
+function btLiveAt(p, d, h) { const lv = state.btLive[p.id], n = nowSlot(); return lv && n.inRange && n.d === d && n.h === h && Date.now() - lv.at < 20 * 60e3 ? lv.v : null; }
+function crowdSrc(p, d, h) { return btLiveAt(p, d, h) != null ? 'live' : btRaw(p, d, h) != null ? 'bt' : 'est'; }
+async function btCall(path, params) {
+  const r = await fetch(`https://besttime.app/api/v1/${path}?` + new URLSearchParams({ api_key_private: state.btKey, ...params }), { method: 'POST' });
+  const j = await r.json(); if (j.status !== 'OK') throw new Error(j.message || 'risposta non valida'); return j;
+}
+async function btFetch(p, wantLive) {
+  if (!btOk(p)) return;
+  let e = state.bt[p.id];
+  if (!e) {
+    try {
+      const j = await btCall('forecasts', { venue_name: p.n, venue_address: `${p.n}, Roma, Italia` });
+      e = { vid: j.venue_info.venue_id, days: {} };
+      j.analysis.forEach(x => { const di = x.day_info && x.day_info.day_int; if (BT_DAY.includes(di)) e.days[di] = x.day_raw; });
+    } catch (err) {
+      if (err instanceof TypeError) { state.btBusy = 'BestTime non raggiungibile da questo dispositivo.'; return; } // rete o blocco del browser: si riprova
+      e = { fail: 1 }; // posto non trovato: non si richiede più, per non spendere crediti
+    }
+    state.bt[p.id] = e; store.set('bt', state.bt);
+  }
+  const lv = state.btLive[p.id];
+  if (wantLive && e.vid && !(lv && Date.now() - lv.at < 15 * 60e3)) {
+    try {
+      const j = await btCall('forecasts/live', { venue_id: e.vid });
+      if (j.analysis && j.analysis.venue_live_busyness_available) state.btLive[p.id] = { v: j.analysis.venue_live_busyness, at: Date.now() };
+      else state.btLive[p.id] = { v: null, at: Date.now() };
+    } catch { /* resta la previsione */ }
+  }
+}
+async function btFetchList(list) {
+  const live = isNow();
+  for (let i = 0; i < list.length; i++) { state.btBusy = `Carico ${i + 1} di ${list.length}…`; renderContent(); await btFetch(list[i], live); if (/non raggiungibile/.test(state.btBusy)) break; }
+  if (!/non raggiungibile/.test(state.btBusy)) state.btBusy = '';
+  render();
+}
+function btCost(list) { const live = isNow(); return list.reduce((s, p) => s + (state.bt[p.id] ? 0 : 2) + (live && !(state.bt[p.id] && state.bt[p.id].fail) && !state.btLive[p.id] ? 1 : 0), 0); }
+
 function crowdOf(p, d, h) {
   const w = wxAt(d, h);
-  let c = p.pop * interp(CURVES[p.kind], h);
+  const lv = btLiveAt(p, d, h);
+  if (lv != null) return clamp(p.pop * lv / 100, .03, 1);
+  const raw = btRaw(p, d, h);
+  let c = p.pop * (raw != null ? raw / 100 : interp(CURVES[p.kind], h));
   const street = p.kind === 'piazza' || p.kind === 'serata' || p.kind === 'cibo';
   if (d === 0) { if (p.kind === 'sight') c *= 1.1; if (street && h >= 19) c *= 1.3; if (p.kind === 'piazza' && h >= 22) c = Math.max(c, p.pop * .9); }
   if (d === 1) { if (h < 11) c *= .45; else if (p.kind !== 'shopping') c *= 1.2; }
@@ -344,6 +393,7 @@ function renderList() {
   const head = { score: 'dove si sta meglio', crowd: 'dal meno affollato', traffic: 'dal più facile da raggiungere' }[state.mode];
   let html = `<p class="answer"><b>${DAYS[state.day].short}, ore ${fmtH(state.hour)}</b> · ${rows.length} posti per ${what}, ${head}</p>`;
   html += `<details class="adv"><summary>Da sapere per ${DAYS[state.day].long}</summary><ul>${ADVISORIES[state.day].map(a => `<li>${esc(a)}</li>`).join('')}</ul></details>`;
+  if (state.btKey) { const bl = rows.map(r => r.p).filter(btOk), cost = btCost(bl); if (state.btBusy) html += `<button class="btbtn" disabled>${esc(state.btBusy)}</button>`; else if (cost) html += `<button class="btbtn" id="bt-list">Folla reale per questi ${bl.length} posti (circa ${cost} crediti BestTime)</button>`; }
   if (!rows.length) html += '<p class="empty">Nessun posto corrisponde. Prova con un tema qui sopra o con un nome, per esempio «Pantheon».</p>';
   html += '<ul class="list">' + rows.map(({ p, e }) => {
     let b, txt;
@@ -378,7 +428,7 @@ function renderDetail(p) {
     ${transitHtml(p)}
     <div class="bars">
       ${bar('Meteo', e.c.wx, `${Math.round(e.w.t)}° ${wxWord(e.w.code)}, pioggia ${Math.round(e.w.pp)}%`, e.w.est || !state.wxLive ? est : live)}
-      ${bar('Folla', e.c.crowd, crowdWord(e.crowd), est)}
+      ${bar('Folla', e.c.crowd, crowdWord(e.crowd), { live: '<span class="badge">live</span>', bt: '<span class="badge">BestTime</span>', est }[crowdSrc(p, d, h)])}
       ${bar('Arrivarci', e.c.traffic, `traffico ${trafficWord(e.traffic)}`, e.trLive ? live : est)}
     </div>
     <h3>Come cambia ${DAYS[d].long}</h3>
@@ -394,6 +444,7 @@ function renderDetail(p) {
     </div>
   </div>`;
   fetchLiveTraffic(p);
+  if (btOk(p) && (!state.bt[p.id] || (isNow() && !state.btLive[p.id]))) btFetch(p, isNow()).then(() => { if (state.sel === p.id) render(); });
 }
 function renderContent() { const p = PLACES.find(x => x.id === state.sel); p ? renderDetail(p) : renderList(); }
 function renderChrome() {
@@ -406,6 +457,7 @@ function renderChrome() {
   document.querySelectorAll('#layers button').forEach(b => b.setAttribute('aria-pressed', !!state.layers[b.dataset.layer]));
   document.querySelectorAll('#prefs button').forEach(b => b.setAttribute('aria-pressed', state.prefs.includes(b.dataset.pref)));
   $('#src-wx').textContent = state.wxLive ? 'live' : 'stima'; $('#src-wx').className = 'badge' + (state.wxLive ? '' : ' est');
+  $('#src-bt').textContent = state.btKey ? 'BestTime' : 'stima'; $('#src-bt').className = 'badge' + (state.btKey ? '' : ' est');
   $('#src-tr').textContent = state.key ? 'live con chiave' : 'stima'; $('#src-tr').className = 'badge' + (state.key ? '' : ' est');
 }
 function render() { renderChrome(); renderMarkers(); renderContent(); }
@@ -444,13 +496,13 @@ function openWaze(lat, lon) {
 function infoHtml() {
   const tel = rows => `<div class="tel">${rows.map(([n, t]) => `<a href="tel:${t}"><b>${t.length > 3 ? t.slice(0, 2) + ' ' + t.slice(2) : t}</b>${esc(n)}</a>`).join('')}</div>`;
   const ul = rows => `<ul>${rows.map(r => `<li>${esc(r)}</li>`).join('')}</ul>`;
-  return `<h3>La base</h3><div class="basecard">${BASE ? baseCard() : 'Non impostata. Incolla la riga della base nelle impostazioni: resta solo su questo dispositivo.'}</div>
-  <h3>Taxi</h3>${tel(INFO.taxi)}${ul(INFO.taxiNotes)}
-  <h3>Emergenze e numeri utili</h3>${tel(INFO.sos)}<p>${esc(INFO.hospitals)}</p>
-  <h3>Metro, bus e tram</h3>${ul(INFO.transit)}
+  return `<section><h3>La base</h3><div class="basecard">${BASE ? baseCard() : 'Non impostata. Incolla la riga della base nelle impostazioni: resta solo su questo dispositivo.'}</div></section>
+  <section><h3>Taxi</h3>${tel(INFO.taxi)}${ul(INFO.taxiNotes)}</section>
+  <section><h3>Emergenze e numeri utili</h3>${tel(INFO.sos)}<p>${esc(INFO.hospitals)}</p></section>
+  <section><h3>Metro, bus e tram</h3>${ul(INFO.transit)}
   <p>Sulla mappa puoi accendere metro, tram, le linee bus principali del centro e i posteggi taxi. Tocca una linea per sapere qual è.</p>
   <p>${INFO.links.map(([n, u]) => `<a class="lk" href="${u}" target="_blank" rel="noopener">${esc(n)}</a>`).join(' · ')}</p>
-  <p class="fine">Linee, fermate e posteggi da OpenStreetMap. Numeri e prezzi raccolti il 31 dicembre 2026.</p>`;
+  <p class="fine">Linee, fermate e posteggi da OpenStreetMap. Numeri e prezzi raccolti il 31 dicembre 2026.</p></section>`;
 }
 
 function wire() {
@@ -469,14 +521,16 @@ function wire() {
   $('#q').addEventListener('keydown', e => { if (e.key === 'Enter') { clearTimeout(timer); applyQuery(e.target.value); e.target.blur(); } });
   $('#content').addEventListener('click', e => {
     const row = e.target.closest('.row'); if (row) return select(row.dataset.id);
+    if (e.target.closest('#bt-list')) return btFetchList(PLACES.filter(matches).filter(btOk));
     if (e.target.closest('#back')) { state.sel = null; return render(); }
     const s = e.target.closest('.spark button'); if (s) { state.hour = +s.dataset.h; return render(); }
     const bst = e.target.closest('.best button'); if (bst) { state.day = +bst.dataset.d; state.hour = +bst.dataset.h; return render(); }
     if (e.target.closest('#open-waze')) { const p = PLACES.find(x => x.id === state.sel); openWaze(p.lat, p.lon); }
   });
-  $('#btn-settings').addEventListener('click', () => { $('#ttkey').value = state.key; $('#basecode').value = BASE ? BASE.raw : ''; $('#settings').showModal(); });
+  $('#btn-settings').addEventListener('click', () => { $('#ttkey').value = state.key; $('#btkey').value = state.btKey; $('#basecode').value = BASE ? BASE.raw : ''; $('#settings').showModal(); });
   $('#prefs').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; const k = b.dataset.pref; state.prefs = state.prefs.includes(k) ? state.prefs.filter(x => x !== k) : [...state.prefs, k]; store.set('prefs', state.prefs); render(); });
-  $('#settings').addEventListener('close', () => { state.key = $('#ttkey').value.trim(); store.set('key', state.key); const raw = $('#basecode').value.trim(); if (!raw || parseBase(raw)) { BASE = parseBase(raw); store.set('base', BASE ? BASE.raw : ''); placeBase(); } state.live = {}; syncTrafficLayer(); render(); });
+  $('#settings').addEventListener('close', () => { state.key = $('#ttkey').value.trim(); store.set('key', state.key); state.btKey = $('#btkey').value.trim(); store.set('btkey', state.btKey); state.btBusy = ''; const raw = $('#basecode').value.trim(); if (!raw || parseBase(raw)) { BASE = parseBase(raw); store.set('base', BASE ? BASE.raw : ''); placeBase(); } state.live = {}; syncTrafficLayer(); render(); });
+  document.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', () => b.closest('dialog').close()));
   $('#waze-close').addEventListener('click', () => { $('#waze').close(); $('#waze-frame').src = 'about:blank'; });
   // Il foglio in basso: tocco per aprire o chiudere, oppure trascina.
   const sheet = $('#sheet'), handle = $('#handle'); let y0 = null;
