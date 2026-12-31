@@ -466,7 +466,7 @@ function render() { renderChrome(); renderMarkers(); renderContent(); }
 const wide = matchMedia('(min-width: 700px)');
 // La mappa tiene il centro nella parte visibile, sopra il foglio e sotto la ricerca.
 function mapPadding() {
-  if (wide.matches) return { top: 0, bottom: 0, left: 0, right: 0 };
+  if (wide.matches) return { top: 0, bottom: 0, left: $('#sheet').offsetWidth + 12, right: 0 }; // il pannello di vetro copre la sinistra
   const open = $('#sheet').classList.contains('open');
   return { top: 110, bottom: open ? Math.round(innerHeight * .62) : 276, left: 0, right: 0 };
 }
