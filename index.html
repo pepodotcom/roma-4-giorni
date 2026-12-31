@@ -3,18 +3,16 @@
 <head>
 <meta charset="utf-8">
 <title>Roma in 4 giorni</title>
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#7B2342">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#EEF1F4" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0E1016" media="(prefers-color-scheme: dark)">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Roma 4g">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,800&family=Instrument+Sans:wght@400;500;600&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
 <link rel="stylesheet" href="style.css">
 </head>
@@ -22,12 +20,9 @@
 <div id="app">
   <header id="top">
     <div class="searchrow">
-      <input id="q" type="search" autocomplete="off" enterkeyhint="search" placeholder="Cerca: caravaggio, Trastevere stasera, pranzo domani…" aria-label="Cerca un posto, un tema o un momento">
+      <input id="q" type="search" autocomplete="off" enterkeyhint="search" placeholder="Cerca un posto a Roma" aria-label="Cerca un posto, un tema o un momento">
       <button id="btn-info" class="iconbtn" aria-label="Info utili: taxi, emergenze, trasporti" title="Info utili">
         <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M6.6 3.5h3l1.3 4-1.9 1.4a12 12 0 0 0 6.1 6.1l1.4-1.9 4 1.3v3c0 1.2-1 2.1-2.2 2A16.5 16.5 0 0 1 4.6 5.7c-.1-1.2.8-2.2 2-2.2z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
-      </button>
-      <button id="btn-settings" class="iconbtn" aria-label="Dati e impostazioni" title="Dati e impostazioni">
-        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/><circle cx="16" cy="7" r="2.2" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="8" cy="17" r="2.2" fill="none" stroke="currentColor" stroke-width="2"/></svg>
       </button>
     </div>
     <div id="topics" class="chips" role="group" aria-label="Temi"></div>
@@ -35,7 +30,7 @@
 
   <div id="map" aria-label="Mappa del centro di Roma"></div>
 
-  <section id="sheet" aria-label="Quando e dove">
+  <section id="sheet" data-state="peek" aria-label="Quando e dove">
     <button id="handle" aria-label="Apri o chiudi il pannello"><span></span></button>
     <div id="timebar">
       <div class="dayrow">
@@ -47,20 +42,35 @@
         <input id="hour" type="range" min="7" max="26" step="1" value="16" aria-label="Ora">
         <span id="wx" class="wx"></span>
       </div>
-      <div id="modes" class="seg small" role="group" aria-label="Cosa mostrare sulla mappa">
+    </div>
+    <div id="content"></div>
+  </section>
+
+  <div id="mapbtns">
+    <button id="btn-map" class="iconbtn" aria-label="Cosa mostrare sulla mappa" aria-expanded="false" title="Livelli">
+      <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 4l9 5-9 5-9-5 9-5zM3 14l9 5 9-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/></svg>
+    </button>
+    <button id="btn-loc" class="iconbtn" aria-label="Dove sono" title="Dove sono">
+      <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M20 4L4 11l7 2 2 7 7-16z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
+    </button>
+  </div>
+  <div id="mapmenu" hidden>
+    <h3>Sui segnaposto</h3>
+      <div id="modes" class="seg" role="group" aria-label="Cosa mostrare sulla mappa">
         <button data-mode="score" aria-pressed="true">Stare bene</button>
         <button data-mode="crowd" aria-pressed="false">Folla</button>
         <button data-mode="traffic" aria-pressed="false">Traffico</button>
       </div>
-      <div id="layers" class="chips" role="group" aria-label="Linee e servizi sulla mappa">
-        <button data-layer="metro" aria-pressed="false">Metro</button>
-        <button data-layer="tram" aria-pressed="false">Tram</button>
-        <button data-layer="bus" aria-pressed="false">Bus</button>
-        <button data-layer="taxi" aria-pressed="false">Posteggi taxi</button>
+      <h3>Sulla mappa</h3>
+      <div id="layers" class="switches" role="group" aria-label="Linee e servizi sulla mappa">
+        <button data-layer="metro" role="switch" aria-checked="false">Metro</button>
+        <button data-layer="tram" role="switch" aria-checked="false">Tram</button>
+        <button data-layer="bus" role="switch" aria-checked="false">Bus</button>
+        <button data-layer="taxi" role="switch" aria-checked="false">Posteggi taxi</button>
       </div>
-    </div>
-    <div id="content"></div>
-  </section>
+  </div>
+  <button id="lens" hidden><span id="lens-text"></span><span aria-hidden="true"> ✕</span></button>
+  <div id="toast" role="status" hidden></div>
 </div>
 
 <dialog id="settings">
@@ -97,7 +107,7 @@
 </dialog>
 
 <dialog id="info">
-  <div class="dlghead"><h2>Info utili</h2><button class="pillbtn primary" data-close>Chiudi</button></div>
+  <div class="dlghead"><h2>Info utili</h2><span class="dlgbtns"><button class="pillbtn" id="btn-settings">Impostazioni</button><button class="pillbtn primary" data-close>Chiudi</button></span></div>
   <div class="dlgbody" id="info-body"></div>
 </dialog>
 
