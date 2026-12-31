@@ -23,7 +23,8 @@ let BASE = parseBase(store.get('base', ''));
 const state = {
   day: 0, hour: 16, mode: 'score', topic: null, query: '', tokens: [], sel: null,
   wx: null, wxLive: false, key: store.get('key', ''), prefs: store.get('prefs', []),
-  btKey: store.get('btkey', ''), bt: store.get('bt', {}), btLive: {}, btBusy: '',
+  btKey: '', // BestTime disattivato: la folla resta la stima gratuita
+  bt: store.get('bt', {}), btLive: {}, btBusy: '',
   live: {}, // traffico misurato per posto: { id: {v, at} }
   pos: null,
   layers: store.get('layers', { metro: true, tram: false, bus: false, taxi: false }),
@@ -247,6 +248,7 @@ function parseQuery(q) {
   return out;
 }
 function matches(p) {
+  if (p.rec && !state.topic && !state.tokens.length) return false; // i consigliati non affollano la mappa di base
   if (state.topic && !p.t.includes(state.topic)) return false;
   if (!state.tokens.length) return true;
   const words = hay(p).split(/\s+/);
@@ -353,7 +355,7 @@ function renderMarkers() {
     else { const v = state.mode === 'crowd' ? e.crowd : e.traffic; cls += ' b-' + loadBand(v); txt = Math.round(v * 100); }
     if (!matches(p)) cls += ' dim';
     if (state.sel === p.id) cls += ' sel';
-    el.className = cls; el.textContent = txt; markers[p.id].wrap.style.zIndex = state.sel === p.id ? 3 : matches(p) ? 2 : 1;
+    el.className = cls; el.textContent = txt; markers[p.id].wrap.style.display = p.rec && !matches(p) ? 'none' : ''; markers[p.id].wrap.style.zIndex = state.sel === p.id ? 3 : matches(p) ? 2 : 1;
   });
 }
 // Metri in linea d'aria; a piedi si conta il 30% in più a 78 m al minuto.
@@ -424,7 +426,7 @@ function renderDetail(p) {
       <div><div class="verdict">${e.open ? verdict(e.score) : 'Chiuso a quest\u2019ora'}</div>
       <div class="why">${DAYS[d].short}, ore ${fmtH(h)}. ${e.open ? esc(why(p, e)) : 'Sotto trovi i momenti migliori in cui è aperto.'}</div></div>
     </div>
-    <p class="status"><b>Orario ${DAYS[d].short}:</b> ${hoursText(p, d)}${p.v ? '<span class="tag">verifica</span>' : ''}${free} · visita ~${p.dur} min${wm != null ? ` · ${wm} min a piedi ${walkFrom()}` : ''}</p>
+    <p class="status"><b>Orario ${DAYS[d].short}:</b> ${hoursText(p, d)}${p.v ? '<span class="tag">verifica</span>' : ''}${free}${p.pr ? `<span class="tag">${p.pr}</span>` : ''}${p.mine ? '<span class="tag free">scelto da voi</span>' : ''} · visita ~${p.dur} min${wm != null ? ` · ${wm} min a piedi ${walkFrom()}` : ''}</p>
     ${transitHtml(p)}
     <div class="bars">
       ${bar('Meteo', e.c.wx, `${Math.round(e.w.t)}° ${wxWord(e.w.code)}, pioggia ${Math.round(e.w.pp)}%`, e.w.est || !state.wxLive ? est : live)}
@@ -457,7 +459,6 @@ function renderChrome() {
   document.querySelectorAll('#layers button').forEach(b => b.setAttribute('aria-pressed', !!state.layers[b.dataset.layer]));
   document.querySelectorAll('#prefs button').forEach(b => b.setAttribute('aria-pressed', state.prefs.includes(b.dataset.pref)));
   $('#src-wx').textContent = state.wxLive ? 'live' : 'stima'; $('#src-wx').className = 'badge' + (state.wxLive ? '' : ' est');
-  $('#src-bt').textContent = state.btKey ? 'BestTime' : 'stima'; $('#src-bt').className = 'badge' + (state.btKey ? '' : ' est');
   $('#src-tr').textContent = state.key ? 'live con chiave' : 'stima'; $('#src-tr').className = 'badge' + (state.key ? '' : ' est');
 }
 function render() { renderChrome(); renderMarkers(); renderContent(); }
@@ -527,9 +528,9 @@ function wire() {
     const bst = e.target.closest('.best button'); if (bst) { state.day = +bst.dataset.d; state.hour = +bst.dataset.h; return render(); }
     if (e.target.closest('#open-waze')) { const p = PLACES.find(x => x.id === state.sel); openWaze(p.lat, p.lon); }
   });
-  $('#btn-settings').addEventListener('click', () => { $('#ttkey').value = state.key; $('#btkey').value = state.btKey; $('#basecode').value = BASE ? BASE.raw : ''; $('#settings').showModal(); });
+  $('#btn-settings').addEventListener('click', () => { $('#ttkey').value = state.key; $('#basecode').value = BASE ? BASE.raw : ''; $('#settings').showModal(); });
   $('#prefs').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; const k = b.dataset.pref; state.prefs = state.prefs.includes(k) ? state.prefs.filter(x => x !== k) : [...state.prefs, k]; store.set('prefs', state.prefs); render(); });
-  $('#settings').addEventListener('close', () => { state.key = $('#ttkey').value.trim(); store.set('key', state.key); state.btKey = $('#btkey').value.trim(); store.set('btkey', state.btKey); state.btBusy = ''; const raw = $('#basecode').value.trim(); if (!raw || parseBase(raw)) { BASE = parseBase(raw); store.set('base', BASE ? BASE.raw : ''); placeBase(); } state.live = {}; syncTrafficLayer(); render(); });
+  $('#settings').addEventListener('close', () => { state.key = $('#ttkey').value.trim(); store.set('key', state.key); const raw = $('#basecode').value.trim(); if (!raw || parseBase(raw)) { BASE = parseBase(raw); store.set('base', BASE ? BASE.raw : ''); placeBase(); } state.live = {}; syncTrafficLayer(); render(); });
   document.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', () => b.closest('dialog').close()));
   $('#waze-close').addEventListener('click', () => { $('#waze').close(); $('#waze-frame').src = 'about:blank'; });
   // Il foglio in basso: tocco per aprire o chiudere, oppure trascina.
