@@ -290,3 +290,9 @@ button:active, .actions a:active, .tel a:active { transform: scale(.97); }
   .credit { left: auto; right: 10px; bottom: 10px; }
 }
 #layers button[aria-pressed="true"] { background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 82%, white), var(--accent)); color: var(--accent-ink); }
+
+/* Da fare: stellina sui segnaposto salvati */
+.mk { position: relative; }
+.mk.fav::after { content: '★'; position: absolute; top: -10px; right: -8px; font: 13px/1 var(--font-body); color: #F5C518; text-shadow: 0 0 2px #000, 0 1px 2px rgb(0 0 0 / .6); }
+.mk.fav.dim { opacity: .6; }
+.georow .pct { color: var(--ink) !important; background: var(--well); box-shadow: var(--glass-hi); font-family: var(--font-display); }

@@ -9,6 +9,7 @@ const DAYS = [
 ];
 
 const TOPICS = [
+  { id: 'dafare', label: '★ Da fare' },
   { id: 'vostri', label: 'I vostri posti' },
   { id: 'arte', label: 'Arte e musei' },
   { id: 'antica', label: 'Roma antica' },

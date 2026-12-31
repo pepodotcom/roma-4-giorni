@@ -27,6 +27,8 @@ const state = {
   bt: store.get('bt', {}), btLive: {}, btBusy: '',
   live: {}, // traffico misurato per posto: { id: {v, at} }
   pos: null,
+  saved: store.get('saved', []), // la lista «Da fare», solo su questo dispositivo
+  geo: null,                      // ricerca su tutta Roma: { q, busy, items, err }
   layers: store.get('layers', { metro: true, tram: false, bus: false, taxi: false }),
 };
 
@@ -247,9 +249,13 @@ function parseQuery(q) {
   out.tokens = s.split(/[^a-z0-9]+/).filter(t => t.length > 1 && !STOP.has(t) && !/^\d+$/.test(t));
   return out;
 }
+const isSaved = p => state.saved.includes(p.id);
 function matches(p) {
-  if (p.rec && !state.topic && !state.tokens.length) return false; // i consigliati non affollano la mappa di base
-  if (state.topic && !p.t.includes(state.topic)) return false;
+  if (state.topic === 'dafare') { if (!isSaved(p)) return false; }
+  else {
+    if (p.rec && !isSaved(p) && !state.topic && !state.tokens.length) return false; // i consigliati non affollano la mappa di base
+    if (state.topic && !p.t.includes(state.topic)) return false;
+  }
   if (!state.tokens.length) return true;
   const words = hay(p).split(/\s+/);
   return state.tokens.every(t => words.some(w => w.startsWith(t)));
@@ -269,13 +275,7 @@ function initMap() {
   const cr = document.createElement('div'); cr.className = 'credit';
   cr.innerHTML = 'Mappa © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>, <a href="https://openfreemap.org">OpenFreeMap</a>';
   $('#map').appendChild(cr);
-  PLACES.forEach(p => {
-    // MapLibre gestisce le classi del contenitore: lo stile va sull'elemento interno.
-    const wrap = document.createElement('div'), el = document.createElement('div');
-    wrap.appendChild(el); el.className = 'mk'; wrap.setAttribute('role', 'button'); wrap.setAttribute('aria-label', p.n);
-    wrap.addEventListener('click', ev => { ev.stopPropagation(); select(p.id); });
-    markers[p.id] = { el, wrap, m: new maplibregl.Marker({ element: wrap }).setLngLat([p.lon, p.lat]).addTo(map) };
-  });
+  PLACES.forEach(addMarker);
   placeBase();
   map.on('style.load', () => { syncTrafficLayer(); syncTransit(); });
   ['l-bus', 'l-tram', 'l-metro'].forEach(id => map.on('click', id, e => {
@@ -286,6 +286,71 @@ function initMap() {
   dark.addEventListener('change', () => map.setStyle(styleUrl()));
   new ResizeObserver(() => map.resize()).observe($('#map'));
 }
+function addMarker(p) {
+  if (!map || markers[p.id]) return;
+  // MapLibre gestisce le classi del contenitore: lo stile va sull'elemento interno.
+  const wrap = document.createElement('div'), el = document.createElement('div');
+  wrap.appendChild(el); el.className = 'mk'; wrap.setAttribute('role', 'button'); wrap.setAttribute('aria-label', p.n);
+  wrap.addEventListener('click', ev => { ev.stopPropagation(); select(p.id); });
+  markers[p.id] = { el, wrap, m: new maplibregl.Marker({ element: wrap }).setLngLat([p.lon, p.lat]).addTo(map) };
+}
+
+/* ---------- Da fare e posti aggiunti da voi ---------- */
+function toggleSaved(id) { state.saved = state.saved.includes(id) ? state.saved.filter(x => x !== id) : [...state.saved, id]; store.set('saved', state.saved); render(); }
+function removeCustom(id) {
+  const i = PLACES.findIndex(p => p.id === id && p.custom); if (i < 0) return;
+  PLACES.splice(i, 1); if (markers[id]) { markers[id].m.remove(); delete markers[id]; }
+  state.saved = state.saved.filter(x => x !== id); store.set('saved', state.saved);
+  store.set('custom', PLACES.filter(p => p.custom)); state.sel = null; render();
+}
+// Da OpenStreetMap a un posto dell'app: tipo, temi e quanto si sta all'aperto.
+function fromOsm(f) {
+  const p = f.properties, k = p.osm_key, v = p.osm_value, [lon, lat] = f.geometry.coordinates;
+  let kind = 'sight', t = [], out = .5;
+  if (k === 'tourism' && /museum|gallery/.test(v) || v === 'arts_centre' || v === 'theatre' || v === 'cinema') { t = ['arte', 'coperto']; out = .1; }
+  else if (v === 'place_of_worship') { t = ['chiese', 'coperto']; out = .1; }
+  else if (k === 'historic' || v === 'attraction' || v === 'archaeological_site') { t = ['antica']; out = .8; }
+  else if (/restaurant|fast_food|food_court/.test(v)) { kind = 'cibo'; t = ['cibo', 'ristoranti']; out = 0; }
+  else if (/cafe|ice_cream|bakery|pastry/.test(v)) { kind = 'caffe'; t = ['caffe']; out = .1; }
+  else if (/bar|pub|nightclub/.test(v)) { kind = 'serata'; t = ['sera']; out = .2; }
+  else if (k === 'leisure' || v === 'viewpoint' || k === 'natural') { kind = 'vista'; t = [v === 'viewpoint' ? 'viste' : 'passeggiate']; out = 1; }
+  else if (k === 'shop') { kind = 'shopping'; t = ['shopping']; out = .2; }
+  const addr = [p.street, p.housenumber].filter(Boolean).join(' ');
+  return { id: 'c' + p.osm_type + p.osm_id, n: p.name, t, kind, lat: +lat.toFixed(5), lon: +lon.toFixed(5), pop: .4, out, z: .6, dur: 60, v: 1, custom: 1, kw: v || '',
+    note: `${addr ? addr + '. ' : ''}Aggiunto da voi: orari non noti, quindi risulta sempre aperto. Folla e traffico sono stime generiche.` };
+}
+const GEO_SKIP = new Set(['highway', 'railway', 'public_transport', 'place', 'boundary', 'landuse', 'waterway']);
+async function geoQuery(q) {
+  const r = await fetch('https://photon.komoot.io/api/?limit=12&bbox=12.36,41.82,12.60,41.97&q=' + encodeURIComponent(q));
+  if (!r.ok) throw new Error(r.status);
+  const seen = new Set();
+  return (await r.json()).features.filter(f => f.properties.name && !GEO_SKIP.has(f.properties.osm_key) && !seen.has(f.properties.name + f.properties.street) && seen.add(f.properties.name + f.properties.street)).slice(0, 6);
+}
+async function geoSearch() {
+  const q = state.tokens.join(' '); if (!q) return;
+  state.geo = { q, busy: true, items: [] }; renderContent();
+  try {
+    let items = await geoQuery(q);
+    // Nessun risultato: riprova raddoppiando una consonante alla volta (maxi -> maxxi), l'errore più comune.
+    if (!items.length) {
+      const vars = [];
+      state.tokens.forEach((t, ti) => { if (t.length >= 3 && t.length <= 8) [...t].forEach((c, ci) => { if (!/[aeiou]/.test(c) && t[ci + 1] !== c && t[ci - 1] !== c) vars.push(state.tokens.map((x, xi) => xi === ti ? t.slice(0, ci + 1) + c + t.slice(ci + 1) : x).join(' ')); }); });
+      for (const v of vars.slice(0, 8)) { items = await geoQuery(v); if (items.length) break; }
+    }
+    if (state.geo && state.geo.q === q) state.geo = { q, items };
+  } catch { state.geo = { q, items: [], err: 'Ricerca non riuscita: controlla la rete e riprova.' }; }
+  renderContent();
+}
+function addFromGeo(i) {
+  const f = state.geo && state.geo.items[i]; if (!f) return;
+  const p = fromOsm(f);
+  const near = PLACES.find(x => meters(x.lat, x.lon, p.lat, p.lon) < 40 && norm(x.n).includes(norm(p.n).split(' ')[0]));
+  const target = near || p;
+  if (!near) { PLACES.push(p); store.set('custom', PLACES.filter(x => x.custom)); addMarker(p); }
+  if (!state.saved.includes(target.id)) { state.saved.push(target.id); store.set('saved', state.saved); }
+  state.geo = null; state.tokens = []; state.query = ''; $('#q').value = ''; select(target.id);
+}
+
 let baseMarker = null;
 function placeBase() {
   if (!map) return;
@@ -355,6 +420,7 @@ function renderMarkers() {
     else { const v = state.mode === 'crowd' ? e.crowd : e.traffic; cls += ' b-' + loadBand(v); txt = Math.round(v * 100); }
     if (!matches(p)) cls += ' dim';
     if (state.sel === p.id) cls += ' sel';
+    if (isSaved(p)) cls += ' fav';
     el.className = cls; el.textContent = txt; markers[p.id].wrap.style.display = p.rec && !matches(p) ? 'none' : ''; markers[p.id].wrap.style.zIndex = state.sel === p.id ? 3 : matches(p) ? 2 : 1;
   });
 }
@@ -396,15 +462,24 @@ function renderList() {
   let html = `<p class="answer"><b>${DAYS[state.day].short}, ore ${fmtH(state.hour)}</b> · ${rows.length} posti per ${what}, ${head}</p>`;
   html += `<details class="adv"><summary>Da sapere per ${DAYS[state.day].long}</summary><ul>${ADVISORIES[state.day].map(a => `<li>${esc(a)}</li>`).join('')}</ul></details>`;
   if (state.btKey) { const bl = rows.map(r => r.p).filter(btOk), cost = btCost(bl); if (state.btBusy) html += `<button class="btbtn" disabled>${esc(state.btBusy)}</button>`; else if (cost) html += `<button class="btbtn" id="bt-list">Folla reale per questi ${bl.length} posti (circa ${cost} crediti BestTime)</button>`; }
-  if (!rows.length) html += '<p class="empty">Nessun posto corrisponde. Prova con un tema qui sopra o con un nome, per esempio «Pantheon».</p>';
+  if (!rows.length) html += (state.topic === 'dafare' && !state.tokens.length ? '<p class="empty">La lista è vuota. Apri un posto e tocca «Salva in Da fare», oppure cerca un posto nuovo qui sopra.</p>' : '<p class="empty">Nessun posto tra quelli già in mappa.</p>');
   html += '<ul class="list">' + rows.map(({ p, e }) => {
     let b, txt;
     if (state.mode === 'score') { b = e.open ? band(e.score) : 'closed'; txt = e.open ? e.score + '%' : 'chiuso'; }
     else { const v = state.mode === 'crowd' ? e.crowd : e.traffic; b = loadBand(v); txt = Math.round(v * 100) + '%'; }
     const wm = walkMin(p);
     const sub = [e.open ? crowdWord(e.crowd) : hoursText(p, state.day), `traffico ${trafficWord(e.traffic)}`, wm != null ? `${wm} min ${walkFrom()}` : null].filter(Boolean).join(' · ');
-    return `<li><button class="row" data-id="${p.id}"><span class="pct b-${b}">${txt}</span><span><span class="nm">${esc(p.n)}</span><br><span class="sub">${esc(sub)}</span></span></button></li>`;
+    return `<li><button class="row" data-id="${p.id}"><span class="pct b-${b}">${txt}</span><span><span class="nm">${isSaved(p) ? '★ ' : ''}${esc(p.n)}</span><br><span class="sub">${esc(sub)}</span></span></button></li>`;
   }).join('') + '</ul>';
+  if (state.tokens.length) {
+    const g = state.geo && state.geo.q === state.tokens.join(' ') ? state.geo : null;
+    html += '<h3>Non è in mappa?</h3>';
+    if (!g) html += `<button class="btbtn" id="geo-go">Cerca «${esc(state.tokens.join(' '))}» in tutta Roma</button>`;
+    else if (g.busy) html += '<button class="btbtn" disabled>Cerco in tutta Roma…</button>';
+    else if (g.err) html += `<p class="empty">${esc(g.err)}</p>`;
+    else if (!g.items.length) html += '<p class="empty">Nessun risultato. Prova con il nome esatto, per esempio «MAXXI».</p>';
+    else html += '<ul class="list">' + g.items.map((f, i) => { const p = f.properties; return `<li><button class="row georow" data-i="${i}"><span class="pct b-closed" style="font-size:20px">+</span><span><span class="nm">${esc(p.name)}</span><br><span class="sub">${esc([[p.street, p.housenumber].filter(Boolean).join(' '), p.district].filter(Boolean).join(' · ') || 'Roma')} · tocca per aggiungere a mappa e Da fare</span></span></button></li>`; }).join('') + '</ul>';
+  }
   $('#content').innerHTML = html;
 }
 
@@ -440,7 +515,9 @@ function renderDetail(p) {
     <div class="best">${best || '<span class="sub">Nessuna fascia aperta trovata.</span>'}</div>
     <p class="note">${esc(p.note)}</p>
     <div class="actions">
-      <a class="primary" href="https://maps.apple.com/?daddr=${p.lat},${p.lon}&dirflg=w" target="_blank" rel="noopener">Portami lì a piedi</a>
+      <button id="save-btn" class="${isSaved(p) ? '' : 'primary'}">${isSaved(p) ? '★ In lista Da fare' : '☆ Salva in Da fare'}</button>
+      <a class="${isSaved(p) ? 'primary' : ''}" href="https://maps.apple.com/?daddr=${p.lat},${p.lon}&dirflg=w" target="_blank" rel="noopener">Portami lì a piedi</a>
+      ${p.custom ? '<button id="rm-custom">Togli dalla mappa</button>' : ''}
       <button id="open-waze">Traffico live qui</button>
       ${BASE ? `<a href="https://maps.apple.com/?saddr=${p.lat},${p.lon}&daddr=${BASE.lat},${BASE.lon}&dirflg=w" target="_blank" rel="noopener">Da qui alla base</a>` : ''}
     </div>
@@ -519,8 +596,12 @@ function wire() {
   $('#layers').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; state.layers[b.dataset.layer] = !state.layers[b.dataset.layer]; store.set('layers', state.layers); syncTransit(); renderChrome(); });
   $('#btn-info').addEventListener('click', () => { $('#info-body').innerHTML = infoHtml(); $('#info').showModal(); });
   let timer; $('#q').addEventListener('input', e => { clearTimeout(timer); timer = setTimeout(() => applyQuery(e.target.value), 250); });
-  $('#q').addEventListener('keydown', e => { if (e.key === 'Enter') { clearTimeout(timer); applyQuery(e.target.value); e.target.blur(); } });
+  $('#q').addEventListener('keydown', e => { if (e.key === 'Enter') { clearTimeout(timer); applyQuery(e.target.value); e.target.blur(); if (state.tokens.length && !state.sel && !PLACES.some(matches)) geoSearch(); } });
   $('#content').addEventListener('click', e => {
+    if (e.target.closest('#geo-go')) return geoSearch();
+    const gr = e.target.closest('.georow'); if (gr) return addFromGeo(+gr.dataset.i);
+    if (e.target.closest('#save-btn')) return toggleSaved(state.sel);
+    if (e.target.closest('#rm-custom')) return removeCustom(state.sel);
     const row = e.target.closest('.row'); if (row) return select(row.dataset.id);
     if (e.target.closest('#bt-list')) return btFetchList(PLACES.filter(matches).filter(btOk));
     if (e.target.closest('#back')) { state.sel = null; return render(); }
@@ -541,6 +622,7 @@ function wire() {
   if (map) { map.on('click', () => { if (!wide.matches) setSheet(false); }); map.setPadding(mapPadding()); wide.addEventListener('change', () => map.setPadding(mapPadding())); }
 }
 
+store.get('custom', []).forEach(p => { if (p && p.id && !PLACES.some(x => x.id === p.id)) PLACES.push(p); });
 const start = nowSlot(); state.day = start.d; state.hour = start.h;
 initMap(); wire(); render(); loadWx();
 setInterval(loadWx, 30 * 60e3);
