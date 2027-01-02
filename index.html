@@ -20,7 +20,7 @@
 <div id="app">
   <header id="top">
     <div class="searchrow">
-      <input id="q" type="search" autocomplete="off" enterkeyhint="search" placeholder="Cerca un posto a Roma" aria-label="Cerca un posto, un tema o un momento">
+      <input id="q" type="search" autocomplete="off" enterkeyhint="search" placeholder="Cerca o incolla un link Maps" aria-label="Cerca un posto, un tema o un momento">
       <button id="btn-info" class="iconbtn" aria-label="Info utili: taxi, emergenze, trasporti" title="Info utili">
         <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M6.6 3.5h3l1.3 4-1.9 1.4a12 12 0 0 0 6.1 6.1l1.4-1.9 4 1.3v3c0 1.2-1 2.1-2.2 2A16.5 16.5 0 0 1 4.6 5.7c-.1-1.2.8-2.2 2-2.2z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
       </button>
@@ -68,6 +68,8 @@
         <button data-layer="bus" role="switch" aria-checked="false">Bus</button>
         <button data-layer="taxi" role="switch" aria-checked="false">Posteggi taxi</button>
       </div>
+    <button id="btn-savehere" class="ghost">☆ Salva dove sono ora</button>
+    <p class="fine">Per salvare un altro punto tieni premuto sulla mappa.</p>
   </div>
   <button id="lens" hidden><span id="lens-text"></span><span aria-hidden="true"> ✕</span></button>
   <div id="toast" role="status" hidden></div>

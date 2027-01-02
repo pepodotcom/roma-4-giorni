@@ -338,15 +338,64 @@ async function geoSearch() {
   } catch { state.geo = { q, items: [], err: 'Ricerca non riuscita: controlla la rete e riprova.' }; }
   renderContent();
 }
-function addFromGeo(i) {
-  const f = state.geo && state.geo.items[i]; if (!f) return;
-  const p = fromOsm(f);
+// Aggiunge un posto vostro alla mappa e a Da fare; se c'è già un posto lì con lo stesso nome usa quello.
+function addCustom(p) {
   const near = PLACES.find(x => meters(x.lat, x.lon, p.lat, p.lon) < 40 && norm(x.n).includes(norm(p.n).split(' ')[0]));
   const target = near || p;
   if (!near) { PLACES.push(p); store.set('custom', PLACES.filter(x => x.custom)); addMarker(p); }
   if (!state.saved.includes(target.id)) { state.saved.push(target.id); store.set('saved', state.saved); }
   state.geo = null; state.tokens = []; state.query = ''; $('#q').value = ''; select(target.id);
   toast(`${target.n}: aggiunto a Da fare`, 'Annulla', () => near ? toggleSaved(target.id) : removeCustom(target.id));
+}
+function addFromGeo(i) { const f = state.geo && state.geo.items[i]; if (f) addCustom(fromOsm(f)); }
+const inRome = (lat, lon) => lat > 41.82 && lat < 41.97 && lon > 12.36 && lon < 12.6;
+// Un punto qualsiasi: posizione, coordinate o tocco lungo sulla mappa. Il nome viene dalla via più vicina.
+async function addPoint(lat, lon, name) {
+  if (!inRome(lat, lon)) return toast('Questo punto è fuori dalla mappa di Roma.');
+  let addr = '';
+  try {
+    const r = await fetch(`https://photon.komoot.io/reverse?limit=1&lat=${lat}&lon=${lon}`), f = r.ok && (await r.json()).features[0];
+    if (f) { const q = f.properties; addr = [q.street || q.name, q.housenumber].filter(Boolean).join(' '); }
+  } catch {}
+  addCustom({ id: 'cP' + Math.round(lat * 1e5) + '_' + Math.round(lon * 1e5), n: name || (addr ? 'Punto in ' + addr : 'Punto salvato'), t: [], kind: 'sight', lat: +(+lat).toFixed(5), lon: +(+lon).toFixed(5), pop: .4, out: .6, z: .6, dur: 60, v: 1, custom: 1, kw: '',
+    note: `${addr ? addr + '. ' : ''}Aggiunto da voi: orari non noti, quindi risulta sempre aperto. Folla e traffico sono stime generiche.` });
+}
+// Link di Google Maps o Apple Mappe: nome e coordinate si leggono dal link; quello breve va prima aperto.
+const LINK_RE = /https?:\/\/\S*(goo\.gl|google\.[a-z.]+\/maps|maps\.google|maps\.apple|g\.co\/kgs)\S*/i;
+function parseMapUrl(u) {
+  let s = u; try { s = decodeURIComponent(u); } catch {}
+  const c = s.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/) || s.match(/[?&](?:ll|sll|center|destination|daddr|q|query)=(-?\d+\.\d+),\s*(-?\d+\.\d+)/) || s.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/);
+  const n = s.match(/\/maps\/place\/([^/@?]+)/) || s.match(/[?&](?:q|query)=([^&]*[a-zA-Z][^&]*)/);
+  return { lat: c ? +c[1] : null, lon: c ? +c[2] : null, text: n ? n[1].replace(/\+/g, ' ').trim() : '' };
+}
+async function addFromLink(url) {
+  toast('Leggo il link…');
+  try {
+    let info = parseMapUrl(url);
+    if (info.lat == null && !info.text) { // link breve: serve aprirlo per sapere dove porta
+      const r = await fetch('https://r.jina.ai/' + url.split('?')[0]); if (!r.ok) throw 0;
+      const body = await r.text(), m = body.match(/https?:\/\/(?:www\.)?(?:maps\.)?google\.[a-z.]+\/?(?:maps)?[^\s"')\]]*/g) || [];
+      for (const cand of m) { info = parseMapUrl(cand); if (info.lat != null || info.text) break; }
+    }
+    const [name, ...rest] = info.text.split(',').map(x => x.trim()).filter(Boolean);
+    if (name) { // prima il posto vero su OpenStreetMap, così ha il tipo giusto
+      const street = (rest[0] || '').replace(/\d+.*$/, '').trim();
+      let items = await geoQuery([name, street].filter(Boolean).join(' ')); if (!items.length && street) items = await geoQuery(name);
+      const hit = items.find(f => info.lat == null || meters(info.lat, info.lon, f.geometry.coordinates[1], f.geometry.coordinates[0]) < 300);
+      if (hit) return addCustom(fromOsm(hit));
+    }
+    if (info.lat != null) return addPoint(info.lat, info.lon, name);
+    if (rest.length) { // solo indirizzo: lo cerco com'è
+      const r = await fetch('https://photon.komoot.io/api/?limit=1&bbox=12.36,41.82,12.60,41.97&q=' + encodeURIComponent(rest.slice(0, 2).join(' '))), f = r.ok && (await r.json()).features[0];
+      if (f) return addPoint(f.geometry.coordinates[1], f.geometry.coordinates[0], name);
+    }
+    toast(name ? `Non trovo «${name}» a Roma: prova a cercarlo per nome.` : 'Non riesco a leggere questo link: prova a cercare il posto per nome.');
+  } catch { toast('Non riesco ad aprire il link: controlla la rete o cerca il posto per nome.'); }
+}
+function saveHere() {
+  if (!navigator.geolocation) return toast('Posizione non disponibile su questo dispositivo.');
+  toast('Cerco la tua posizione…');
+  navigator.geolocation.getCurrentPosition(pos => addPoint(pos.coords.latitude, pos.coords.longitude), () => toast('Posizione non disponibile: consenti l\u2019accesso alla posizione.'), { enableHighAccuracy: true, timeout: 10000 });
 }
 
 let baseMarker = null;
@@ -586,6 +635,8 @@ function select(id) {
 }
 let geoTimer;
 function applyQuery(q) {
+  const link = q.match(LINK_RE), xy = !link && q.trim().match(/^(-?\d{1,2}[.,]\d{3,})\s*[,; ]\s*(-?\d{1,2}[.,]\d{3,})$/);
+  if (link || xy) { $('#q').value = ''; $('#q').blur(); state.tokens = []; state.query = ''; return link ? addFromLink(link[0]) : addPoint(+xy[1].replace(',', '.'), +xy[2].replace(',', '.')); }
   const r = parseQuery(q); state.query = q; state.tokens = r.tokens;
   if (r.day != null) state.day = r.day;
   if (r.hour != null) state.hour = clamp(r.hour, 7, 26);
@@ -647,6 +698,13 @@ function wire() {
   $('#mapmenu').addEventListener('click', e => e.stopPropagation());
   document.addEventListener('click', () => { $('#mapmenu').hidden = true; $('#btn-map').setAttribute('aria-expanded', false); });
   $('#btn-loc').addEventListener('click', locate);
+  $('#btn-savehere').addEventListener('click', () => { $('#mapmenu').hidden = true; saveHere(); });
+  if (map) { // tocco lungo (o clic destro) sulla mappa: salva quel punto
+    let press = null; const cancel = () => { clearTimeout(press); press = null; };
+    map.on('touchstart', e => { cancel(); if (e.originalEvent.touches.length === 1) { const ll = e.lngLat; press = setTimeout(() => addPoint(ll.lat, ll.lng), 650); } });
+    ['touchend', 'touchcancel', 'touchmove', 'movestart', 'zoomstart'].forEach(ev => map.on(ev, cancel));
+    map.on('contextmenu', e => { e.preventDefault(); addPoint(e.lngLat.lat, e.lngLat.lng); });
+  }
   $('#btn-info').addEventListener('click', () => { $('#info-body').innerHTML = infoHtml(); $('#info').showModal(); });
   let timer; $('#q').addEventListener('input', e => { clearTimeout(timer); timer = setTimeout(() => applyQuery(e.target.value), 250); });
   $('#q').addEventListener('keydown', e => { if (e.key === 'Enter') { clearTimeout(timer); applyQuery(e.target.value); e.target.blur(); } });

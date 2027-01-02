@@ -257,3 +257,5 @@ dialog::backdrop { background: rgb(0 0 0 / .25); }
   @keyframes fade { from { opacity: 0; transform: translateY(6px); } }
 }
 @media (prefers-reduced-motion: reduce) { #sheet { transition: none; } .skel { animation: none; } }
+
+#mapmenu .ghost { margin-top: 10px; }
